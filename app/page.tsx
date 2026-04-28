@@ -9,6 +9,8 @@ import { useCallback, useEffect, useState } from "react";
 import { GameState, resetGame, state, subscribe } from "@/lib/gameState";
 import HUD from "@/components/HUD";
 import GameOverScreen from "@/components/GameOverScreen";
+import MuzzleFlash, { useMuzzleFlash } from "@/components/MuzzleFlash";
+import HitParticles, { useHitParticles } from "@/components/HitParticles";
 
 // Lazy-load the heavy Three.js scene; SSR must be off.
 const ForestScene = dynamic(() => import("@/components/ForestScene"), {
@@ -38,6 +40,9 @@ export default function Home() {
   // sceneKey forces a full unmount/remount of ForestScene on restart
   const [sceneKey, setSceneKey] = useState(0);
 
+  const { flash, triggerFlash } = useMuzzleFlash();
+  const { particles, spawnParticles } = useHitParticles();
+
   // subscribe to gameState changes (from Three.js loop or HUD interactions)
   useEffect(() => {
     const unsub = subscribe((s) => setGs({ ...s }));
@@ -54,6 +59,17 @@ export default function Home() {
     setGs({ ...state });
   }, []);
 
+  // Called by ForestScene on each shot fired
+  const handleFire = useCallback(() => {
+    triggerFlash();
+  }, [triggerFlash]);
+
+  // Called by ForestScene on each confirmed hit
+  const handleHit = useCallback(() => {
+    // Spawn hit particles at screen centre (crosshair position)
+    spawnParticles(50, 50);
+  }, [spawnParticles]);
+
   return (
     <div
       style={{
@@ -65,11 +81,22 @@ export default function Home() {
     >
       {/* Three.js canvas fills the viewport */}
       <div style={{ position: "absolute", inset: 0 }}>
-        <ForestScene key={sceneKey} onStateChange={handleStateChange} />
+        <ForestScene
+          key={sceneKey}
+          onStateChange={handleStateChange}
+          onFire={handleFire}
+          onHit={handleHit}
+        />
       </div>
 
       {/* HUD overlay — only while playing */}
       {gs.phase === "playing" && <HUD gameState={gs} />}
+
+      {/* Muzzle flash overlay */}
+      {gs.phase === "playing" && <MuzzleFlash flash={flash} />}
+
+      {/* Hit particle bursts */}
+      {gs.phase === "playing" && <HitParticles particles={particles} />}
 
       {/* Game Over screen */}
       {gs.phase === "dead" && (

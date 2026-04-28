@@ -8,6 +8,7 @@
  *   A/D                        → strafe left / right
  *   Space                      → ascend
  *   Shift                      → descend
+ *   Left-click (pointer locked) → shoot
  *
  * The scene owns the game clock and health.  It emits updates to
  * gameState so sibling components (HUD, GameOver) can react.
@@ -16,6 +17,12 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { dispatch, state, resetGame } from "@/lib/gameState";
+import {
+  createBullet,
+  tickBullets,
+  Bullet,
+  BULLET_RADIUS,
+} from "@/lib/bulletSystem";
 
 // ─── constants ──────────────────────────────────────────────────────────────
 const FOREST_RADIUS = 120;
@@ -24,6 +31,9 @@ const FLY_SPEED = 14; // units / second
 const MOUSE_SENSITIVITY = 0.0018;
 const MAX_PITCH = Math.PI / 2 - 0.05;
 const TICK_MS = 250; // how often we tick the survival timer
+
+// Bullet origin offset — slightly in front of the camera
+const BULLET_SPAWN_OFFSET = 0.5;
 
 // ─── procedural forest helpers ──────────────────────────────────────────────
 
@@ -80,14 +90,33 @@ function buildForest(scene: THREE.Scene) {
   }
 }
 
+// ─── muzzle-flash mesh (3-D lens flare in world space) ─────────────────────
+function makeMuzzleFlashMesh(): THREE.Mesh {
+  const geo = new THREE.SphereGeometry(0.06, 8, 6);
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0xfff8b0,
+    transparent: true,
+    opacity: 0,
+  });
+  return new THREE.Mesh(geo, mat);
+}
+
 // ─── main component ──────────────────────────────────────────────────────────
 
 interface ForestSceneProps {
   /** called by scene when game phase changes so parent can re-render HUD */
   onStateChange?: () => void;
+  /** called when the player fires (for React-layer muzzle flash) */
+  onFire?: () => void;
+  /** called when a bullet hits something (for React-layer hit particles) */
+  onHit?: () => void;
 }
 
-export default function ForestScene({ onStateChange }: ForestSceneProps) {
+export default function ForestScene({
+  onStateChange,
+  onFire,
+  onHit,
+}: ForestSceneProps) {
   const mountRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -182,6 +211,97 @@ export default function ForestScene({ onStateChange }: ForestSceneProps) {
     // ── forest ────────────────────────────────────────────────────────────
     buildForest(scene);
 
+    // ── muzzle flash 3-D glow (tiny bright sphere just in front of camera) ─
+    const muzzleFlashMesh = makeMuzzleFlashMesh();
+    camera.add(muzzleFlashMesh);
+    muzzleFlashMesh.position.set(0.25, -0.18, -0.6);
+    let muzzleFlashTimer = 0;
+    const MUZZLE_FLASH_DURATION = 0.07; // seconds
+
+    // ── bullet system ─────────────────────────────────────────────────────
+    const bullets: Bullet[] = [];
+    // Raycaster for hit detection — we cast along the bullet direction against
+    // ALL scene objects.  Enemies (added later) will automatically be checked.
+    const raycaster = new THREE.Raycaster();
+
+    // Helper: get world-space camera forward direction
+    const getCameraForward = (): THREE.Vector3 => {
+      const dir = new THREE.Vector3(0, 0, -1);
+      dir.applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
+      return dir.normalize();
+    };
+
+    // Helper: get world-space camera position
+    const getCameraWorldPos = (): THREE.Vector3 => {
+      const pos = new THREE.Vector3();
+      camera.getWorldPosition(pos);
+      return pos;
+    };
+
+    // Fire a single bullet
+    const fireBullet = () => {
+      if (state.phase !== "playing") return;
+
+      const forward = getCameraForward();
+      const origin = getCameraWorldPos().addScaledVector(
+        forward,
+        BULLET_SPAWN_OFFSET
+      );
+
+      // Raycaster check: did the shot hit anything immediately along the ray?
+      // (This covers enemies that will be added in later tasks.)
+      raycaster.set(origin.clone().addScaledVector(forward, -BULLET_SPAWN_OFFSET), forward);
+      raycaster.far = 200;
+
+      // Gather all hittable scene children (exclude ground/clouds by checking
+      // for userData.hittable once enemies are added; for now collect meshes).
+      const hittableMeshes: THREE.Object3D[] = [];
+      scene.traverse((obj) => {
+        if (
+          obj instanceof THREE.Mesh &&
+          obj !== ground &&
+          obj !== muzzleFlashMesh &&
+          !(obj.material instanceof THREE.MeshBasicMaterial &&
+            (obj.material as THREE.MeshBasicMaterial).color.getHex() === 0xfff8b0)
+        ) {
+          // Only check objects tagged as hittable (enemies set this flag).
+          // Trees are currently NOT hittable to keep shots feel punchy.
+          if (obj.userData.hittable) {
+            hittableMeshes.push(obj);
+          }
+        }
+      });
+
+      const intersects = raycaster.intersectObjects(hittableMeshes, false);
+      if (intersects.length > 0) {
+        // Instant hit — no travelling bullet needed, just show effects
+        onHit?.();
+        onFire?.();
+        // Notify enemy of hit via userData callback if present
+        const hitObj = intersects[0].object;
+        if (typeof hitObj.userData.onHit === "function") {
+          hitObj.userData.onHit(hitObj, intersects[0]);
+        }
+        // Flash muzzle
+        (muzzleFlashMesh.material as THREE.MeshBasicMaterial).opacity = 1;
+        muzzleFlashMesh.scale.setScalar(1);
+        muzzleFlashTimer = MUZZLE_FLASH_DURATION;
+        return;
+      }
+
+      // No immediate hit — spawn a travelling bullet
+      const bullet = createBullet(origin, forward);
+      scene.add(bullet.mesh);
+      bullets.push(bullet);
+
+      // Muzzle flash 3-D glow
+      (muzzleFlashMesh.material as THREE.MeshBasicMaterial).opacity = 1;
+      muzzleFlashMesh.scale.setScalar(1);
+      muzzleFlashTimer = MUZZLE_FLASH_DURATION;
+
+      onFire?.();
+    };
+
     // ── input state ───────────────────────────────────────────────────────
     const keys: Record<string, boolean> = {};
     let pitch = 0; // camera pitch (radians)
@@ -198,10 +318,16 @@ export default function ForestScene({ onStateChange }: ForestSceneProps) {
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
 
-    // pointer lock
+    // pointer lock + shooting on click
     const canvas = renderer.domElement;
     const onClick = () => {
-      if (state.phase === "playing") canvas.requestPointerLock();
+      if (state.phase !== "playing") return;
+      if (!isLocked) {
+        canvas.requestPointerLock();
+        return;
+      }
+      // Already locked → fire
+      fireBullet();
     };
     canvas.addEventListener("click", onClick);
 
@@ -230,7 +356,6 @@ export default function ForestScene({ onStateChange }: ForestSceneProps) {
     }, TICK_MS);
 
     // ── damage demo: press H to take a hit (for testing) ─────────────────
-    // Real damage will be handled by the enemy system in a later task.
     const onHitKey = (e: KeyboardEvent) => {
       if (e.code === "KeyH" && state.phase === "playing") {
         const newHealth = state.health - 1;
@@ -256,7 +381,7 @@ export default function ForestScene({ onStateChange }: ForestSceneProps) {
       const dt = Math.min((now - prevTime) / 1000, 0.1); // cap at 100ms
       prevTime = now;
 
-      // build movement vector in camera-local space
+      // ── player movement ────────────────────────────────────────────────
       const move = new THREE.Vector3();
       if (keys["KeyW"]) move.z -= 1;
       if (keys["KeyS"]) move.z += 1;
@@ -267,7 +392,6 @@ export default function ForestScene({ onStateChange }: ForestSceneProps) {
 
       if (move.lengthSq() > 0) {
         move.normalize().multiplyScalar(FLY_SPEED * dt);
-        // rotate forward/strafe by yaw, keep vertical absolute
         const forward = new THREE.Vector3(
           Math.sin(yaw) * -1,
           0,
@@ -281,13 +405,64 @@ export default function ForestScene({ onStateChange }: ForestSceneProps) {
         yawObject.position.addScaledVector(forward, -move.z);
         yawObject.position.addScaledVector(right, move.x);
         yawObject.position.y += move.y;
-        // keep the pig above ground
         yawObject.position.y = Math.max(0.5, yawObject.position.y);
       }
 
       // apply look rotation
       yawObject.rotation.y = yaw;
       camera.rotation.x = pitch;
+
+      // ── bullet system tick ─────────────────────────────────────────────
+      // Advance travelling bullets
+      const expired = tickBullets(bullets, dt);
+
+      // Remove expired bullets (out of range)
+      for (const b of expired) {
+        scene.remove(b.mesh);
+      }
+
+      // Check travelling bullets for hits each frame
+      // We use the bullet's direction as a ray and check if any hittable mesh
+      // is within BULLET_SPEED * dt distance (one step ahead).
+      const stepDist = 120 * dt + BULLET_RADIUS * 2; // generous check window
+      const hittableInScene: THREE.Object3D[] = [];
+      scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.userData.hittable) {
+          hittableInScene.push(obj);
+        }
+      });
+
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        const b = bullets[i];
+        if (hittableInScene.length === 0) break;
+
+        raycaster.set(b.mesh.position, b.direction);
+        raycaster.far = stepDist;
+        const hits = raycaster.intersectObjects(hittableInScene, false);
+        if (hits.length > 0) {
+          // Hit confirmed
+          scene.remove(b.mesh);
+          bullets.splice(i, 1);
+          onHit?.();
+          const hitObj = hits[0].object;
+          if (typeof hitObj.userData.onHit === "function") {
+            hitObj.userData.onHit(hitObj, hits[0]);
+          }
+        }
+      }
+
+      // ── muzzle flash fade ──────────────────────────────────────────────
+      if (muzzleFlashTimer > 0) {
+        muzzleFlashTimer -= dt;
+        const t = Math.max(0, muzzleFlashTimer / MUZZLE_FLASH_DURATION);
+        const mat = muzzleFlashMesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = t;
+        muzzleFlashMesh.scale.setScalar(0.5 + t * 0.5);
+        if (muzzleFlashTimer <= 0) {
+          mat.opacity = 0;
+          muzzleFlashTimer = 0;
+        }
+      }
 
       renderer.render(scene, camera);
     };
@@ -316,14 +491,13 @@ export default function ForestScene({ onStateChange }: ForestSceneProps) {
       document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("pointerlockchange", onPointerLockChange);
       canvas.removeEventListener("click", onClick);
+      // Remove any remaining bullets
+      for (const b of bullets) scene.remove(b.mesh);
       renderer.dispose();
       if (container.contains(renderer.domElement))
         container.removeChild(renderer.domElement);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Re-mount scene when game resets (phase goes playing→dead→playing)
-  // managed by parent via key prop.
 
   return (
     <div

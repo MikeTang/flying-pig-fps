@@ -174,7 +174,7 @@ export default function HUD({ gameState }: HUDProps) {
         </div>
       </div>
 
-      {/* ── Click-to-start hint (shown until pointer locked) ─── */}
+      {/* ── Click-to-start / controls hint ───────────────────── */}
       <div
         className="absolute bottom-16 left-1/2 -translate-x-1/2 pointer-events-none"
         style={{
@@ -189,7 +189,7 @@ export default function HUD({ gameState }: HUDProps) {
           whiteSpace: "nowrap",
         }}
       >
-        Click to capture mouse · WASD fly · Space↑ Shift↓ · H = take hit
+        Click to capture mouse · WASD fly · Space↑ Shift↓ · Left-click to shoot · H = take hit
       </div>
     </>
   );

@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Your Work Buddies app",
-  description: "Built with the Work Buddies team.",
+  title: "Flying Pig FPS",
+  description: "First-person flying pig shooter in a pastel candy forest.",
 };
 
 export default function RootLayout({
@@ -11,7 +11,23 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-neutral-50 text-neutral-900 antialiased">
+      <head>
+        {/* Nunito — matches the design spec font stack */}
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link
+          rel="preconnect"
+          href="https://fonts.gstatic.com"
+          crossOrigin="anonymous"
+        />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;900&display=swap"
+          rel="stylesheet"
+        />
+      </head>
+      <body
+        style={{ margin: 0, padding: 0, overflow: "hidden" }}
+        className="antialiased"
+      >
         {children}
       </body>
     </html>

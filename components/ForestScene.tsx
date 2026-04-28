@@ -23,6 +23,7 @@ import {
   Bullet,
   BULLET_RADIUS,
 } from "@/lib/bulletSystem";
+import { EnemySpawner } from "@/lib/enemySystem";
 
 // ─── constants ──────────────────────────────────────────────────────────────
 const FOREST_RADIUS = 120;
@@ -210,6 +211,24 @@ export default function ForestScene({
 
     // ── forest ────────────────────────────────────────────────────────────
     buildForest(scene);
+
+    // ── enemy spawner ─────────────────────────────────────────────────────
+    const spawner = new EnemySpawner(scene);
+    spawner.onEnemyKilled = (_kind) => {
+      const newKills = state.kills + 1;
+      dispatch({ kills: newKills });
+      onStateChange?.();
+    };
+    spawner.onPlayerHit = () => {
+      if (state.phase !== "playing") return;
+      const newHealth = state.health - 1;
+      if (newHealth <= 0) {
+        dispatch({ health: 0, phase: "dead" });
+      } else {
+        dispatch({ health: newHealth });
+      }
+      onStateChange?.();
+    };
 
     // ── muzzle flash 3-D glow (tiny bright sphere just in front of camera) ─
     const muzzleFlashMesh = makeMuzzleFlashMesh();
@@ -463,6 +482,11 @@ export default function ForestScene({
           muzzleFlashTimer = 0;
         }
       }
+
+
+      // ── enemy spawner tick ─────────────────────────────────────────────
+      const playerWorldPos = getCameraWorldPos();
+      spawner.tick(dt, playerWorldPos, state.survivalTime);
 
       renderer.render(scene, camera);
     };
